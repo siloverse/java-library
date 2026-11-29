@@ -1,5 +1,6 @@
 package io.github.siloverse.messaging.spring.config;
 
+import io.github.siloverse.messaging.spring.ShippedSchema;
 import com.rabbitmq.client.Connection;
 import io.github.siloverse.messaging.core.api.Event;
 import io.github.siloverse.messaging.core.api.TransactionAwareAsynchronousBus;
@@ -39,9 +40,6 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.sql.DataSource;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -182,8 +180,7 @@ class MessagingWiringIntegrationTest {
         @Bean
         JdbcTemplate jdbcTemplate(DataSource dataSource) {
             var jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.execute(shippedDdl("outbox-postgres.sql"));
-            jdbcTemplate.execute(shippedDdl("inbox-postgres.sql"));
+            ShippedSchema.apply(jdbcTemplate);
             return jdbcTemplate;
         }
 
@@ -304,14 +301,5 @@ class MessagingWiringIntegrationTest {
             return new OrderWorker();
         }
 
-        private static String shippedDdl(String resource) {
-            try (var ddl = MessagingWiringIntegrationTest.class.getResourceAsStream(
-                    "/io/github/siloverse/messaging/" + resource)) {
-                assertThat(ddl).as("shipped DDL resource must exist on the classpath").isNotNull();
-                return new String(ddl.readAllBytes(), StandardCharsets.UTF_8);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-        }
     }
 }

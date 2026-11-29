@@ -9,5 +9,6 @@ dependencies {
         api(project(":messaging:messaging-core"))
         api(project(":messaging:messaging-spring"))
         api(project(":messaging:messaging-rabbitmq"))
+        api(project(":messaging:messaging-flyway"))
     }
 }

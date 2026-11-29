@@ -48,6 +48,7 @@ include(
     "messaging:messaging-core",
     "messaging:messaging-rabbitmq",
     "messaging:messaging-spring",
+    "messaging:messaging-flyway",
     "pagination:pagination-bom",
     "pagination:pagination-core",
     "pagination:pagination-spring",

@@ -14,6 +14,8 @@ import io.github.siloverse.messaging.spring.listener.MessageListener;
 import io.github.siloverse.messaging.spring.outbox.JdbcOutboxWriter;
 import io.github.siloverse.messaging.spring.outbox.OutboxRelay;
 import io.github.siloverse.messaging.spring.outbox.OutboxRelaySettings;
+import io.github.siloverse.messaging.spring.retention.MessagingCleanup;
+import io.github.siloverse.messaging.spring.retention.MessagingRetentionSettings;
 import io.github.siloverse.messaging.spring.topology.TopologyDeclaration;
 import io.github.siloverse.messaging.spring.tracing.TracingHeadersContributor;
 import io.github.siloverse.messaging.spring.tracing.TracingMessageTransport;
@@ -108,14 +110,28 @@ public class AsyncMessagingConfiguration {
             OutboxRelay outboxRelay,
             ObjectProvider<OutboxRelaySettings> settings,
             ObjectProvider<TopologyDeclaration> topologyDeclarations,
-            ObjectProvider<MessageListener> messageListeners
+            ObjectProvider<MessageListener> messageListeners,
+            MessagingCleanup messagingCleanup,
+            ObjectProvider<MessagingRetentionSettings> retentionSettings
     ) {
         return new MessagingLifecycle(
                 outboxRelay,
                 settings.getIfAvailable(() -> OutboxRelaySettings.DEFAULT),
                 topologyDeclarations.orderedStream().toList(),
-                messageListeners.orderedStream().toList()
+                messageListeners.orderedStream().toList(),
+                messagingCleanup,
+                retentionSettings.getIfAvailable(() -> MessagingRetentionSettings.DEFAULT)
         );
+    }
+
+    @Bean
+    MessagingCleanup messagingCleanup(
+            JdbcTemplate jdbcTemplate,
+            ObjectProvider<MessagingRetentionSettings> retentionSettings
+    ) {
+        return new MessagingCleanup(
+                jdbcTemplate,
+                retentionSettings.getIfAvailable(() -> MessagingRetentionSettings.DEFAULT));
     }
 
     private static MessageTransport traced(

@@ -11,7 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Appends envelopes to the {@code messaging_outbox} table (DDL shipped as
- * {@code io/github/siloverse/messaging/outbox-postgres.sql} -- copy it into your migration tool).
+ * {@code io/github/siloverse/messaging/db/postgres/V1__messaging_outbox.sql} -- copy it into your migration tool).
  *
  * <p>Writes only the four bus-authored columns. The database assigns {@code id} and
  * {@code created_at}; {@code published_at} stays NULL until the relay stamps it after broker ack.

@@ -1,5 +1,6 @@
 package io.github.siloverse.messaging.spring.outbox;
 
+import io.github.siloverse.messaging.spring.ShippedSchema;
 import io.github.siloverse.messaging.core.error.MessagingException;
 import io.github.siloverse.messaging.core.transport.Envelope;
 import io.github.siloverse.messaging.core.transport.MessageTransport;
@@ -12,8 +13,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,7 +38,7 @@ class OutboxRelayTest {
         var dataSource = new DriverManagerDataSource(
                 postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         jdbcTemplate = new JdbcTemplate(dataSource);
-        jdbcTemplate.execute(shippedDdl());
+        ShippedSchema.apply(jdbcTemplate);
         writer = new JdbcOutboxWriter(jdbcTemplate, new ObjectMapper());
     }
 
@@ -190,15 +189,6 @@ class OutboxRelayTest {
         return count == null ? 0 : count;
     }
 
-    private static String shippedDdl() {
-        try (var ddl = OutboxRelayTest.class
-                .getResourceAsStream("/io/github/siloverse/messaging/outbox-postgres.sql")) {
-            assertThat(ddl).as("shipped DDL resource must exist on the classpath").isNotNull();
-            return new String(ddl.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
 
     static class RecordingTransport implements MessageTransport {
 

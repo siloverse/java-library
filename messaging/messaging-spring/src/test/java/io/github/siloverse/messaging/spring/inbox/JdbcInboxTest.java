@@ -1,5 +1,6 @@
 package io.github.siloverse.messaging.spring.inbox;
 
+import io.github.siloverse.messaging.spring.ShippedSchema;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,9 +10,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,7 +36,7 @@ class JdbcInboxTest {
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
 
         // apply the exact DDL we ship in the jar -- if this file rots, this line fails
-        jdbcTemplate.execute(shippedDdl());
+        ShippedSchema.apply(jdbcTemplate);
     }
 
     @BeforeEach
@@ -112,13 +110,4 @@ class JdbcInboxTest {
         return jdbcTemplate.queryForObject("SELECT count(*) FROM messaging_inbox", Long.class);
     }
 
-    private static String shippedDdl() {
-        try (var ddl = JdbcInboxTest.class.getResourceAsStream(
-                "/io/github/siloverse/messaging/inbox-postgres.sql")) {
-            assertThat(ddl).as("shipped DDL resource must exist on the classpath").isNotNull();
-            return new String(ddl.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
 }
