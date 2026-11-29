@@ -34,6 +34,7 @@ public class OutboxRelay {
             FROM messaging_outbox
             WHERE published_at IS NULL
             ORDER BY id
+            LIMIT ?
             """;
 
     private static final String STAMP_SQL = """
@@ -48,20 +49,32 @@ public class OutboxRelay {
     private final JdbcTemplate jdbcTemplate;
     private final MessageTransport messageTransport;
     private final ObjectMapper objectMapper;
+    private final OutboxRelaySettings outboxRelaySettings;
 
     public OutboxRelay(JdbcTemplate jdbcTemplate, MessageTransport messageTransport, ObjectMapper objectMapper) {
+        this(jdbcTemplate, messageTransport, objectMapper, OutboxRelaySettings.DEFAULT);
+    }
+
+    public OutboxRelay(
+            JdbcTemplate jdbcTemplate,
+            MessageTransport messageTransport,
+            ObjectMapper objectMapper,
+            OutboxRelaySettings outboxRelaySettings) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate must not be null");
         this.messageTransport = Objects.requireNonNull(messageTransport, "messageTransport must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        this.outboxRelaySettings = Objects.requireNonNull(outboxRelaySettings, "outboxRelaySettings must not be null");
     }
 
-    public void pollOnce() {
-        List<PendingRow> pending = jdbcTemplate.query(SELECT_PENDING_SQL, this::mapRow);
+    public boolean pollOnce() {
+        List<PendingRow> pending =
+                jdbcTemplate.query(SELECT_PENDING_SQL, this::mapRow, outboxRelaySettings.batchSize());
 
         for (PendingRow row : pending) {
             messageTransport.send(row.envelope());
             jdbcTemplate.update(STAMP_SQL, row.id());
         }
+        return pending.size() == outboxRelaySettings.batchSize();
     }
 
     private PendingRow mapRow(ResultSet resultSet, int rowNumber) throws SQLException {
@@ -88,5 +101,6 @@ public class OutboxRelay {
         }
     }
 
-    private record PendingRow(long id, Envelope envelope) { }
+    private record PendingRow(long id, Envelope envelope) {
+    }
 }

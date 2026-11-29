@@ -15,6 +15,8 @@ import com.rabbitmq.client.ShutdownSignalException;
 import io.github.siloverse.messaging.core.consumer.ConsumerDefinition;
 import io.github.siloverse.messaging.core.consumer.ConsumerRegistry;
 import io.github.siloverse.messaging.core.consumer.Inbox;
+import io.github.siloverse.messaging.core.consumer.MessageContext;
+import io.github.siloverse.messaging.core.consumer.MessageLoggingContext;
 import io.github.siloverse.messaging.core.dispatch.MessageDispatcher;
 import io.github.siloverse.messaging.core.error.MessagingConfigurationException;
 import io.github.siloverse.messaging.core.error.MessagingException;
@@ -56,6 +58,7 @@ public class RabbitMqMessageListener {
     private final Inbox inbox; // null = no dedup consumers allowed
 
     private final List<Channel> channels = new ArrayList<>();
+    private final MessageLoggingContext messageLoggingContext = new MessageLoggingContext();
     private boolean started;
 
     /** Without an {@link Inbox}: every consumer must be idempotent; {@code dedup = true} is rejected at start. */
@@ -143,43 +146,45 @@ public class RabbitMqMessageListener {
     }
 
     private void handleDelivery(Channel channel, ConsumerDefinition definition, Delivery delivery) throws IOException {
-        try {
-            verifyMessageType(definition, delivery);
+        MessageContext context = contextOf(definition, delivery);
+        try (var ignored = messageLoggingContext.open(context)) {
+            try {
+                verifyMessageType(definition, delivery);
 
-            Object message = payloadDeserializer.deserialize(delivery.getBody(), definition.messageClass());
-            if (definition.dedup()) {
-                var messageId = UUID.fromString(delivery.getProperties().getMessageId());
-                boolean processed = inbox.processOnce(definition.id(), messageId,
-                        () -> dispatcher.dispatch(definition, stringHeaders(delivery.getProperties().getHeaders()),
-                                message));
-                if (!processed) {
-                    log.debug("Duplicate message {} for consumer '{}' skipped by the inbox", messageId,
-                            definition.id());
+                Object message = payloadDeserializer.deserialize(delivery.getBody(), definition.messageClass());
+                if (definition.dedup()) {
+                    var messageId = UUID.fromString(delivery.getProperties().getMessageId());
+                    boolean processed = inbox.processOnce(definition.id(), messageId,
+                            () -> dispatcher.dispatch(definition, context.headers(), message));
+                    if (!processed) {
+                        log.debug("Duplicate message {} for consumer '{}' skipped by the inbox", messageId,
+                                definition.id());
+                    }
+                } else {
+                    dispatcher.dispatch(definition, context.headers(), message);
                 }
-            } else {
-                dispatcher.dispatch(definition, stringHeaders(delivery.getProperties().getHeaders()), message);
-            }
-            // the duplicate is acked exactly like a processed message: consumed either way
-            channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
-        } catch (Exception processingFailure) {
-            if (!delivery.getEnvelope().isRedeliver()) {
-                log.warn("Consumer '{}' failed on message {} -- retrying once immediately", definition.id(),
-                        delivery.getProperties().getMessageId(), processingFailure);
-                try {
-                    channel.basicNack(delivery.getEnvelope().getDeliveryTag(), false, true);
-                } catch (IOException | RuntimeException nackFailure) {
-                    log.warn(
-                            "Could not nack message {} for immediate retry (channel closing?); the broker will redeliver",
-                            delivery.getProperties().getMessageId(),
-                            nackFailure);
-                }
-            } else {
-                try {
-                    failedDeliveryHandler.handle(channel, delivery, definition, processingFailure);
-                } catch (IOException | RuntimeException handlerFailure) {
-                    log.warn("Failure handling for message {} on consumer '{}' itself failed (channel closing?);" +
-                                    " the broker will redeliver", delivery.getProperties().getMessageId(), definition.id(),
-                            handlerFailure);
+                // the duplicate is acked exactly like a processed message: consumed either way
+                channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
+            } catch (Exception processingFailure) {
+                if (!delivery.getEnvelope().isRedeliver()) {
+                    log.warn("Consumer '{}' failed on message {} -- retrying once immediately", definition.id(),
+                            delivery.getProperties().getMessageId(), processingFailure);
+                    try {
+                        channel.basicNack(delivery.getEnvelope().getDeliveryTag(), false, true);
+                    } catch (IOException | RuntimeException nackFailure) {
+                        log.warn(
+                                "Could not nack message {} for immediate retry (channel closing?); the broker will redeliver",
+                                delivery.getProperties().getMessageId(),
+                                nackFailure);
+                    }
+                } else {
+                    try {
+                        failedDeliveryHandler.handle(channel, delivery, definition, processingFailure);
+                    } catch (IOException | RuntimeException handlerFailure) {
+                        log.warn("Failure handling for message {} on consumer '{}' itself failed (channel closing?);" +
+                                        " the broker will redeliver", delivery.getProperties().getMessageId(), definition.id(),
+                                handlerFailure);
+                    }
                 }
             }
         }
@@ -221,5 +226,12 @@ public class RabbitMqMessageListener {
         var headers = new HashMap<String, String>();
         amqpHeaders.forEach((key, value) -> headers.put(key, String.valueOf(value)));
         return headers;
+    }
+
+    private static MessageContext contextOf(ConsumerDefinition definition, Delivery delivery) {
+        return new MessageContext(
+                definition.id(),
+                delivery.getProperties().getMessageId(),
+                stringHeaders(delivery.getProperties().getHeaders()));
     }
 }

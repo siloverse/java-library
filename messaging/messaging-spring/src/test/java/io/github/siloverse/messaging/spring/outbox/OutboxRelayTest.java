@@ -3,6 +3,7 @@ package io.github.siloverse.messaging.spring.outbox;
 import io.github.siloverse.messaging.core.error.MessagingException;
 import io.github.siloverse.messaging.core.transport.Envelope;
 import io.github.siloverse.messaging.core.transport.MessageTransport;
+import io.github.siloverse.messaging.spring.config.MessagingLifecycle;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -100,6 +102,80 @@ class OutboxRelayTest {
         assertThat(pendingCount()).isZero();
     }
 
+    @Test
+    void testBacklogLargerThanBatchGoesOutOverSeveralPollsInOrder() {
+        relay = new OutboxRelay(jdbcTemplate, transport, new ObjectMapper(),
+                new OutboxRelaySettings(Duration.ofSeconds(1), 3));
+        var written = new ArrayList<UUID>();
+        for (int i = 0; i < 7; i++) {
+            written.add(pendingEnvelope("order-silo.order-confirmed").messageId());
+        }
+
+        assertThat(relay.pollOnce()).as("a full batch: there may be more").isTrue();
+        assertThat(transport.sent).hasSize(3);
+        assertThat(pendingCount()).isEqualTo(4);
+
+        assertThat(relay.pollOnce()).as("a second full batch").isTrue();
+        assertThat(transport.sent).hasSize(6);
+        assertThat(relay.pollOnce()).as("the rest, less than a batch: nothing more").isFalse();
+        assertThat(transport.sent).hasSize(7);
+        assertThat(relay.pollOnce()).as("nothing left").isFalse();
+
+        assertThat(transport.sent).extracting(Envelope::messageId)
+                .as("batching never changes the order")
+                .containsExactlyElementsOf(written);
+        assertThat(pendingCount()).isZero();
+    }
+
+    @Test
+    void testABacklogOfExactlyOneBatchAsksForOneMorePollWhichFindsNothing() {
+        relay = new OutboxRelay(jdbcTemplate, transport, new ObjectMapper(),
+                new OutboxRelaySettings(Duration.ofSeconds(1), 3));
+        for (int i = 0; i < 3; i++) {
+            pendingEnvelope("order-silo.order-confirmed");
+        }
+
+        assertThat(relay.pollOnce()).as("full batch, the relay cannot know it was the last").isTrue();
+        assertThat(relay.pollOnce()).isFalse();
+        assertThat(transport.sent).hasSize(3);
+    }
+
+    @Test
+    void testOnePollNeverLoadsMoreThanABatch() {
+        relay = new OutboxRelay(jdbcTemplate, transport, new ObjectMapper(),
+                new OutboxRelaySettings(Duration.ofSeconds(1), 2));
+        for (int i = 0; i < 5; i++) {
+            pendingEnvelope("order-silo.order-confirmed");
+        }
+
+        relay.pollOnce();
+
+        assertThat(transport.sent).hasSize(2);
+    }
+
+    @Test
+    void testATickDrainsTheWholeBacklogWithoutWaitingForTheNextInterval() throws InterruptedException {
+        var settings = new OutboxRelaySettings(Duration.ofSeconds(30), 3);
+        relay = new OutboxRelay(jdbcTemplate, transport, new ObjectMapper(), settings);
+        for (int i = 0; i < 7; i++) {
+            pendingEnvelope("order-silo.order-confirmed");
+        }
+        var lifecycle = new MessagingLifecycle(relay, settings, List.of(), List.of());
+
+        lifecycle.start();
+        try {
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (pendingCount() > 0 && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertThat(pendingCount())
+                    .as("7 rows with a batch of 3 need three polls; the next interval is 30 s away")
+                    .isZero();
+        } finally {
+            lifecycle.stop();
+        }
+    }
+
     private Envelope pendingEnvelope(String messageType) {
         var envelope = new Envelope(UUID.randomUUID(), messageType,
                 Map.of("content-type", "test/fake"),
@@ -126,7 +202,7 @@ class OutboxRelayTest {
 
     static class RecordingTransport implements MessageTransport {
 
-        final List<Envelope> sent = new ArrayList<>();
+        final List<Envelope> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
         int failOnSendNumber = -1;
 
         @Override

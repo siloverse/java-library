@@ -6,6 +6,7 @@ import io.github.siloverse.messaging.core.consumer.Consumer;
 import io.github.siloverse.messaging.core.consumer.ConsumerDefinition;
 import io.github.siloverse.messaging.core.consumer.ConsumerRegistry;
 import io.github.siloverse.messaging.core.consumer.Inbox;
+import io.github.siloverse.messaging.core.consumer.MessageLoggingContext;
 import io.github.siloverse.messaging.core.dispatch.DefaultMessageDispatcher;
 import io.github.siloverse.messaging.core.error.MessagingConfigurationException;
 import io.github.siloverse.messaging.core.naming.MessageNameRegistry;
@@ -22,6 +23,7 @@ import io.github.siloverse.messaging.rabbitmq.transport.RabbitMqMessageTransport
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 import java.nio.charset.StandardCharsets;
@@ -120,6 +122,58 @@ class RabbitMqMessageListenerTest {
             assertThat(worker.attempts.get())
                     .as("exactly two invocations: the failure and the successful redelivery")
                     .isEqualTo(2);
+        } finally {
+            listener.stop();
+        }
+    }
+
+    @Test
+    void logFieldsOfTheMessageCoverTheConsumerAndTheFailureHandlingAndAreGoneForTheNextMessage() throws Exception {
+        var serviceName = "tracing-silo";
+        var worker = new LogFieldsWorker();
+        var consumers = registryFor("order-log-fields", EntryRecorded.class, worker, "onEntryRecorded");
+        new RabbitMqTopologyDeclarer(publishConnection).declareConsumerTopology(serviceName, consumers, names(),
+                RetrySettings.DEFAULT);
+        var parking = new RetryingFailedDeliveryHandler(RetrySettings.DEFAULT, serviceName);
+        var fieldsWhileHandlingTheFailure = new LinkedBlockingQueue<Map<String, String>>();
+
+        var listener = new RabbitMqMessageListener(
+                consumeConnection, serviceName, consumers, names(), new IntPayloadDeserializer(),
+                new DefaultMessageDispatcher(),
+                (channel, delivery, definition, cause) -> {
+                    fieldsWhileHandlingTheFailure.add(MDC.getCopyOfContextMap());
+                    parking.handle(channel, delivery, definition, cause);
+                });
+        listener.start();
+        try {
+            var poison = new Envelope(UUID.randomUUID(), "order-silo.entry-recorded",
+                    Map.of("content-type", "text/plain",
+                            "traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+                    "13".getBytes(StandardCharsets.UTF_8));
+            new RabbitMqMessageTransport(publishConnection).send(poison);
+            awaitParked("tracing-silo-order-log-fields.dlq", Duration.ofSeconds(11));
+
+            var expected = Map.of(
+                    MessageLoggingContext.CONSUMER, "order-log-fields",
+                    MessageLoggingContext.MESSAGE_ID, poison.messageId().toString(),
+                    MessageLoggingContext.TRACE_ID, "0af7651916cd43dd8448eb211c80319c");
+            assertThat(worker.fieldsWhileConsuming.poll(1, TimeUnit.SECONDS))
+                    .as("the consumer's own log lines carry the message's fields")
+                    .containsAllEntriesOf(expected);
+            assertThat(fieldsWhileHandlingTheFailure.poll(1, TimeUnit.SECONDS))
+                    .as("so do the lines written while the failure is handled, after the consumer threw")
+                    .containsAllEntriesOf(expected);
+
+            worker.fieldsWhileConsuming.clear();
+            var healthy = envelope("order-silo.entry-recorded", "7");
+            new RabbitMqMessageTransport(publishConnection).send(healthy);
+
+            var next = worker.fieldsWhileConsuming.poll(5, TimeUnit.SECONDS);
+            assertThat(next).as("the next message was consumed").isNotNull();
+            assertThat(next).containsEntry(MessageLoggingContext.MESSAGE_ID, healthy.messageId().toString());
+            assertThat(next)
+                    .as("it has no traceparent, and must not inherit the trace of the message before it")
+                    .doesNotContainKey(MessageLoggingContext.TRACE_ID);
         } finally {
             listener.stop();
         }
@@ -247,6 +301,20 @@ class RabbitMqMessageListenerTest {
             }
             invocation.run();
             return true;
+        }
+    }
+
+    static final class LogFieldsWorker {
+        final BlockingQueue<Map<String, String>> fieldsWhileConsuming = new LinkedBlockingQueue<>();
+
+        @Consumer(id = "order-log-fields")
+        @RabbitPolicy(maxAttempts = 1, delayMillis = 500)
+        void onEntryRecorded(EntryRecorded event) {
+            var fields = MDC.getCopyOfContextMap();
+            fieldsWhileConsuming.add(fields == null ? Map.of() : fields);
+            if (event.entryId() == 13) {
+                throw new IllegalStateException("deterministic failure, poison message");
+            }
         }
     }
 

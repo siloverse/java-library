@@ -11,5 +11,5 @@ dependencies {
     testImplementation(local.assertj.core)
     testImplementation(libs.testcontainers.rabbitmq)
 
-    testRuntimeOnly(local.slf4j.simple)
+    testRuntimeOnly(local.logback.classic)
 }

@@ -7,5 +7,5 @@ dependencies {
 
     testImplementation(local.assertj.core)
 
-    testRuntimeOnly(local.slf4j.simple)
+    testRuntimeOnly(local.logback.classic)
 }
