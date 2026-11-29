@@ -15,6 +15,7 @@ transaction is your responsibility.
 | `messaging-core` | slf4j-api | markers (`Event`, `Command`), bus interfaces, `MessageNameRegistry`, `ConsumerRegistry`, ports (`MessageTransport`, `PayloadSerializer`, `PayloadDeserializer`, `OutboxWriter`, `Inbox`) |
 | `messaging-spring` | core, Spring (no Boot), Jackson | consumer scanning, `MessagingConfiguration` + `AsyncMessagingConfiguration`, outbox writer + relay, `JdbcInbox`, Jackson serializers, lifecycle |
 | `messaging-rabbitmq` | core, amqp-client | `RabbitMqConnector`, `RabbitMqMessageTransport` (publisher confirms), `RabbitMqTopologyDeclarer`, `RabbitMqMessageListener` |
+| `messaging-flyway` | spring, Flyway | optional: `MessagingSchemaMigration` creates and upgrades the library's tables in your database |
 
 The library uses Spring Framework directly and works fine inside a Spring Boot service —
 Boot's auto-configured `DataSource`, `JdbcTemplate`, `TransactionTemplate` and
@@ -26,6 +27,9 @@ Boot's auto-configured `DataSource`, `JdbcTemplate`, `TransactionTemplate` and
 implementation("io.github.siloverse:messaging-spring:<version>")
 implementation("io.github.siloverse:messaging-rabbitmq:<version>")
 // messaging-core arrives transitively via api(...)
+
+// optional: let the library create and upgrade its own tables (section 3)
+implementation("io.github.siloverse:messaging-flyway:<version>")
 ```
 
 ## 2. The contract jar: message classes + wire names travel together
@@ -51,13 +55,75 @@ Convention: `<service>.<message>`, lowercase-dashed.
 
 ## 3. Database schema
 
-Ship-your-own-schema: copy the DDL resources from the `messaging-spring` jar into your
-migration tool (Flyway/Liquibase — the library deliberately depends on neither):
+The library needs two tables in **your** database, because their rows commit together with
+your business data: `messaging_outbox` and `messaging_inbox`. Their definitions are numbered
+scripts inside the `messaging-spring` jar:
 
-- `io/github/siloverse/messaging/outbox-postgres.sql` — required for the
-  transaction-aware bus (the outbox).
-- `io/github/siloverse/messaging/inbox-postgres.sql` — required only if any consumer
-  declares `dedup = true`.
+```
+io/github/siloverse/messaging/db/postgres/
+    V1__messaging_outbox.sql
+    V2__messaging_inbox.sql
+    V3__messaging_outbox_unpublished_index.sql
+```
+
+Every script is written with `IF NOT EXISTS`, so it is safe on a database that already has
+the tables from an earlier version. A later library version adds a `V4`, never changes an
+old script.
+
+There are two ways to apply them. Choose one.
+
+**Let the library do it (recommended).** Add `messaging-flyway` and declare one bean per
+`DataSource` that holds an outbox:
+
+```java
+@Bean(initMethod = "migrate")
+MessagingSchemaMigration messagingSchema(DataSource dataSource) {
+    return new MessagingSchemaMigration(dataSource);          // or (dataSource, "my_schema")
+}
+```
+
+It runs the scripts with Flyway at startup, before the relay starts, and records them in
+its own table, `messaging_schema_history`. Your own migrations and their
+`flyway_schema_history` are not touched, and your version numbers and the library's never
+meet. Upgrading the library upgrades its tables.
+
+If your own migrations also create `messaging_outbox` (from before this module existed),
+let them run first, for example with `@DependsOn` on your Flyway bean: a plain
+`CREATE TABLE` fails when the table is already there, the library's scripts do not.
+
+**Do it yourself.** Copy the scripts into your own migration tool and do not add the
+module. Use this when every database change must be reviewed, or when the application's
+database user may not create tables. You then have to copy each new script when you
+upgrade the library; the release notes name them.
+
+`V3` is a partial index on the rows not yet published. The relay and the backlog gauges ask
+for exactly those rows, so it stays as small as the backlog however large the table grows.
+
+### Retention
+
+A published outbox row has done its job; so has an inbox row once no duplicate of its
+message can arrive any more. The library deletes both, on the relay's thread:
+
+| | default |
+|---|---|
+| published outbox rows | 7 days after they were published |
+| inbox rows | 30 days after they were written |
+| how | batches of 1,000, once an hour (first run within 30 s of startup) |
+
+An unpublished outbox row is never deleted, whatever its age. To change the values, or to
+switch the cleanup off, provide a bean:
+
+```java
+@Bean
+MessagingRetentionSettings retention() {
+    return MessagingRetentionSettings.keepForever();
+    // or: new MessagingRetentionSettings(Duration.ofDays(2), Duration.ofDays(14), 1_000, Duration.ofHours(1))
+}
+```
+
+Keep the inbox longer than any duplicate can still arrive: a duplicate that comes after its
+inbox row is gone is processed again. The outbox is a delivery queue, not a record of what
+happened; keep your own record if you need one.
 
 ## 4. Wiring (one `@Configuration` in your Boot service)
 
@@ -243,11 +309,13 @@ active when they are written. The fields are removed when the delivery is finish
 with anything the consumer itself put into the logging context. They exist only on the
 listener thread and only with a logging backend that supports MDC (Logback, Log4j).
 
-To ship them with the OpenTelemetry Logback appender, tell the appender to capture them:
+To ship them with the OpenTelemetry Logback appender, tell the appender to capture them.
+Name the fields: with `*` the appender also ships Spring's own `traceId` and `spanId`, which
+repeat what it already sends as `trace_id` and `span_id`.
 
 ```xml
 <appender name="OTEL" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
-    <captureMdcAttributes>*</captureMdcAttributes>
+    <captureMdcAttributes>messaging.consumer,messaging.message_id,messaging.trace_id</captureMdcAttributes>
 </appender>
 ```
 

@@ -1,5 +1,6 @@
 package io.github.siloverse.messaging.spring.outbox;
 
+import io.github.siloverse.messaging.spring.ShippedSchema;
 import io.github.siloverse.messaging.core.transport.Envelope;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,8 +10,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
@@ -31,7 +30,7 @@ class OutboxBacklogTest {
         postgres.start();
         jdbcTemplate = new JdbcTemplate(new DriverManagerDataSource(
                 postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()));
-        jdbcTemplate.execute(shippedDdl());
+        ShippedSchema.apply(jdbcTemplate);
         writer = new JdbcOutboxWriter(jdbcTemplate, new ObjectMapper());
     }
 
@@ -85,12 +84,4 @@ class OutboxBacklogTest {
         return envelope.messageId();
     }
 
-    private static String shippedDdl() {
-        try (var ddl = OutboxBacklogTest.class
-                .getResourceAsStream("/io/github/siloverse/messaging/outbox-postgres.sql")) {
-            return new String(ddl.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
 }

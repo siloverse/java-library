@@ -1,4 +1,4 @@
-CREATE TABLE messaging_outbox
+CREATE TABLE IF NOT EXISTS messaging_outbox
 (
     id           BIGSERIAL PRIMARY KEY,
     message_id   UUID         NOT NULL,

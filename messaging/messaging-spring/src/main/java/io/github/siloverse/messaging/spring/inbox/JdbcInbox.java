@@ -9,7 +9,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * {@link Inbox} over the consumer's own database (DDL shipped as
- * {@code io/github/siloverse/messaging/inbox-postgres.sql} -- schema ownership belongs to
+ * {@code io/github/siloverse/messaging/db/postgres/V2__messaging_inbox.sql} -- schema ownership belongs to
  * the application, same rule as the outbox).
  *
  * <p>One transaction holds the ledger insert and the business invocation.

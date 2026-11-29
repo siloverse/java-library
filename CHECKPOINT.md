@@ -327,6 +327,45 @@ Not yet done: release 1.1.0 (Awais, needs the token), then the consumers upgrade
 slice C because they need a new extension point between the modules: counters for parked
 and duplicate messages, and a note on the span about what was decided after a failure.
 
+## Messaging 1.2.0 in the making — slice B, "the library owns its tables" (2026-11-29)
+
+Awais's rule again: a user of the library should not have to know the library's queries, so
+the index those queries need, and the tables themselves, are the library's job. Decided: an
+optional module `messaging-flyway`; the scripts stay copyable by hand. Branch
+`messaging-owns-its-tables`. Awais wrote the scripts; the module, the retention and the
+tests were delegated to Claude.
+
+- **Versioned scripts** in `messaging-spring`, folder `io/github/siloverse/messaging/db/postgres`:
+  `V1` outbox, `V2` inbox, `V3` a partial index `messaging_outbox_unpublished ON (id) WHERE
+  published_at IS NULL`. The old `outbox-postgres.sql` and `inbox-postgres.sql` are deleted.
+- **Idempotent, not baselined.** The three services are in different states (one has only
+  the outbox, one has both), so no single Flyway baseline version is right. Every script
+  says `IF NOT EXISTS`; all of them run everywhere and each adds only what is missing.
+  Consequence: the inbox table always exists, also where nothing deduplicates.
+- **`messaging-flyway`**: `MessagingSchemaMigration(dataSource[, schema]).migrate()`. Own
+  location, own history table `messaging_schema_history`, `baselineOnMigrate` with
+  baseline version 0 so it may start in a schema that already has tables. One per
+  datasource, as `@Bean(initMethod = "migrate")`; the relay starts after all beans, so the
+  tables are there first. In the BOM.
+- **The index, measured in tests:** 2,004 rows in the table, 4 entries in the index; the
+  relay's query plan names the index and has no sequential scan and no sort.
+- **Retention.** `MessagingCleanup` deletes published outbox rows after 7 days and inbox
+  rows after 30, in batches of 1,000, once an hour on the relay's own scheduler thread
+  (first run within 30 s). Never an unpublished row. On by default: the outbox is a
+  delivery queue, not an archive. `MessagingRetentionSettings.keepForever()` turns it off.
+  An application without an inbox table is skipped, not failed.
+- Tests apply the shipped scripts through one helper, `ShippedSchema`, so every test runs
+  on the schema an application really gets.
+- README: section 3 rewritten (two ways to apply the scripts, retention); the advice to
+  capture MDC with `*` corrected to the three field names.
+
+Tests: spring 64 (was 47), flyway 6 (new), core 77, rabbitmq 22.
+
+Not yet done: release 1.2.0 (Awais); the services add `messaging-flyway` (the brokerage
+must let the ledger's own Flyway run first, because its V4 is a plain `CREATE TABLE`).
+`CREATE INDEX` in `V3` is not `CONCURRENTLY`: fine for today's tables, to be thought about
+before a large, busy outbox gets a new index.
+
 ## Working style
 
 User types in IDE (Claude applies changes only on explicit ask); why-before-what; deliberate red tests with predicted failure reasons stated BEFORE running; design questions before answers; Claude nags unanswered deliverables; one logical change per commit.

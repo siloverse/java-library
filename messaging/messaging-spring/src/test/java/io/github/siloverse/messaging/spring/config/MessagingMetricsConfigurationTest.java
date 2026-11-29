@@ -1,5 +1,6 @@
 package io.github.siloverse.messaging.spring.config;
 
+import io.github.siloverse.messaging.spring.ShippedSchema;
 import io.github.siloverse.messaging.core.transport.Envelope;
 import io.github.siloverse.messaging.spring.outbox.JdbcOutboxWriter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -15,8 +16,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
@@ -34,7 +33,7 @@ class MessagingMetricsConfigurationTest {
         postgres.start();
         jdbcTemplate = new JdbcTemplate(new DriverManagerDataSource(
                 postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()));
-        jdbcTemplate.execute(shippedDdl());
+        ShippedSchema.apply(jdbcTemplate);
     }
 
     @BeforeEach
@@ -104,12 +103,4 @@ class MessagingMetricsConfigurationTest {
         return context;
     }
 
-    private static String shippedDdl() {
-        try (var ddl = MessagingMetricsConfigurationTest.class
-                .getResourceAsStream("/io/github/siloverse/messaging/outbox-postgres.sql")) {
-            return new String(ddl.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
 }
