@@ -16,11 +16,13 @@ import io.github.siloverse.messaging.spring.outbox.OutboxRelay;
 import io.github.siloverse.messaging.spring.outbox.OutboxRelaySettings;
 import io.github.siloverse.messaging.spring.topology.TopologyDeclaration;
 import io.github.siloverse.messaging.spring.tracing.TracingHeadersContributor;
+import io.github.siloverse.messaging.spring.tracing.TracingMessageTransport;
 import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.propagation.Propagator;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,6 +33,7 @@ import tools.jackson.databind.ObjectMapper;
  * {@link TopologyDeclaration} bean. Sync-only applications simply do not register this class.
  */
 @Configuration
+@Import(MessagingMetricsConfiguration.class)
 public class AsyncMessagingConfiguration {
 
     // decorate with tracing when the context can trace, contribute nothing when it can't
@@ -61,9 +64,11 @@ public class AsyncMessagingConfiguration {
     @Bean
     AsynchronousBus asynchronousBus(
             EnvelopeFactory envelopeFactory,
-            MessageTransport messageTransport
+            MessageTransport messageTransport,
+            ObjectProvider<Tracer> tracer,
+            ObjectProvider<Propagator> propagator
     ) {
-        return new DefaultAsynchronousBus(envelopeFactory, messageTransport);
+        return new DefaultAsynchronousBus(envelopeFactory, traced(messageTransport, tracer, propagator));
     }
 
     @Bean
@@ -78,9 +83,16 @@ public class AsyncMessagingConfiguration {
     OutboxRelay outboxRelay(
             JdbcTemplate jdbcTemplate,
             MessageTransport messageTransport,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            ObjectProvider<OutboxRelaySettings> settings,
+            ObjectProvider<Tracer> tracer,
+            ObjectProvider<Propagator> propagator
     ) {
-        return new OutboxRelay(jdbcTemplate, messageTransport, objectMapper);
+        return new OutboxRelay(
+                jdbcTemplate,
+                traced(messageTransport, tracer, propagator),
+                objectMapper,
+                settings.getIfAvailable(() -> OutboxRelaySettings.DEFAULT));
     }
 
     @Bean
@@ -104,5 +116,18 @@ public class AsyncMessagingConfiguration {
                 topologyDeclarations.orderedStream().toList(),
                 messageListeners.orderedStream().toList()
         );
+    }
+
+    private static MessageTransport traced(
+            MessageTransport messageTransport,
+            ObjectProvider<Tracer> tracer,
+            ObjectProvider<Propagator> propagator
+    ) {
+        Tracer availableTracer = tracer.getIfAvailable();
+        Propagator availablePropagator = propagator.getIfAvailable();
+        if (availableTracer == null || availablePropagator == null) {
+            return messageTransport;
+        }
+        return new TracingMessageTransport(messageTransport, availableTracer, availablePropagator);
     }
 }

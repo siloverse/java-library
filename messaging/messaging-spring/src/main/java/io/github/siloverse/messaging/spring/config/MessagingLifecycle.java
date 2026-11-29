@@ -17,10 +17,10 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  *
  * <p>{@code start()} runs after the consumer registry is frozen (Spring finishes
  * {@code SmartInitializingSingleton} callbacks before starting lifecycle beans): first every
- * {@link TopologyDeclaration} declares exchanges, queues and bindings, then every
- * {@link MessageListener} starts consuming (queues must exist first), THEN the outbox relay is scheduled -- a relay
- * tick before declaration would publish into a missing exchange. {@code stop()} runs before singletons are destroyed:
- * listeners stop first, then the relay, so everything is quiet before the broker connection beans close.
+ * {@link TopologyDeclaration} declares exchanges, queues and bindings, then every {@link MessageListener} starts
+ * consuming (queues must exist first), THEN the outbox relay is scheduled -- a relay tick before declaration would
+ * publish into a missing exchange. {@code stop()} runs before singletons are destroyed: listeners stop first, then the
+ * relay, so everything is quiet before the broker connection beans close.
  *
  * <p>The scheduler is library-owned (single thread, {@code outbox-relay-} prefix): created on
  * start, destroyed on stop -- close what you open. A failed relay tick is logged and the schedule continues: unstamped
@@ -93,10 +93,11 @@ public class MessagingLifecycle implements SmartLifecycle {
 
     private void relayTick() {
         try {
-            relay.pollOnce();
+            boolean more;
+            do {
+                more = relay.pollOnce();
+            } while (running && more);
         } catch (RuntimeException e) {
-            // the relay's retry mechanism IS the next tick: rows it failed to ship are
-            // still unstamped and will be picked up again
             log.warn("Outbox relay tick failed; unstamped rows will be retried next tick", e);
         }
     }

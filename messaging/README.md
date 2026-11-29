@@ -145,7 +145,10 @@ class MessagingWiring {
 
 Startup and shutdown ordering (scan → freeze → declare topology → start listeners →
 start relay; reverse on shutdown) is handled by the library's `MessagingLifecycle`.
-Optional: an `OutboxRelaySettings` bean to change the relay poll interval (default 1s).
+Optional: an `OutboxRelaySettings` bean to change the relay's poll interval (default 1 s) and
+its batch size (default 500). One poll loads at most one batch into memory; when a batch
+was full the relay polls again at once, so a backlog drains without waiting for the next
+interval and the order of messages never changes.
 
 ## 5. Publishing
 
@@ -202,6 +205,51 @@ Failure policy (fixed, per delivery): first failure → one immediate retry; sec
 the message parks in `<service>-<consumer-id>.dlq` with an ERROR log naming the message
 id and cause. The DLQ pages a human: fix the cause, then replay. Never a loss, never a
 loop.
+
+## 7. Observability
+
+Everything here is optional: an application without a metrics or tracing stack starts and
+works exactly as before.
+
+**Outbox backlog (metrics).** With Micrometer on the classpath the library offers a
+`MeterBinder`; Spring Boot binds it to the application's registry. Two gauges:
+
+| Metric | Meaning |
+|---|---|
+| `messaging.outbox.unpublished` | outbox rows not yet sent to the broker |
+| `messaging.outbox.oldest.unpublished.age` (seconds) | how long the oldest of them has waited; 0 when none |
+
+Alert on the second one: a growing age means the relay cannot reach the broker. Each gauge
+runs one query per scrape and needs a database connection. Without Spring Boot the binder
+is a bean nobody calls; bind it yourself with `binder.bindTo(registry)`.
+
+**Publishing (tracing).** When the context has a `Tracer` and a `Propagator`, every send to
+the broker runs in a span named `<message type> publish`. Its parent is the trace stored in
+the message's headers, so the span joins the trace of the request that wrote the outbox row,
+also when the relay sends it minutes later.
+
+**Consuming (log fields).** While a delivery is handled, including the handling of a failure
+after the consumer threw, these fields are in the logging context (MDC) of the listener
+thread:
+
+| Field | Value |
+|---|---|
+| `messaging.consumer` | the `@Consumer` id |
+| `messaging.message_id` | the message id |
+| `messaging.trace_id` | the trace id from the message's `traceparent` header, when there is one |
+
+So the "retrying" and "parked in DLQ" lines can be found by trace id, although no span is
+active when they are written. The fields are removed when the delivery is finished, together
+with anything the consumer itself put into the logging context. They exist only on the
+listener thread and only with a logging backend that supports MDC (Logback, Log4j).
+
+To ship them with the OpenTelemetry Logback appender, tell the appender to capture them:
+
+```xml
+<appender name="OTEL" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
+    <captureMdcAttributes>*</captureMdcAttributes>
+</appender>
+```
 
 ## Guarantees cheat-sheet
 

@@ -278,6 +278,55 @@ Unstamped row after relay restart is ambiguous (never-published vs published-but
 
 **Parked:** topology migrations (queue arguments are IMMUTABLE on a live broker — changing them, e.g. adding dead-letter args to already-deployed queues, fails with 406/config error; needs a migration story when a deployed consumer upgrades) · retry-with-backoff ladder for consumers (TTL wait-queues + `x-death` attempt counting + minutes-scale cutoff; v1 policy is redelivered-flag two-attempt → DLQ) · DLQ alerting + operator replay · consumer concurrency/prefetch (QoS) · `MessageNameRegistry.classOf(String)` reverse lookup (consumer chapter: delivery carries `message_type`, consumer needs wire name → class for deserialization; builder already keeps the reverse map, currently discarded at freeze) · cross-service command double-binding (registry cardinality is per-service; nothing physically stops a second service binding a queue to a command's exchange → fanout would double-execute; contract jar is the social contract, broker won't police it) · after-commit dispatch · `MessageContext` (param index reserved) · `Request` revival · NATS adapter #3 · batch consumers · inbox/idempotency (now motivated: at-least-once ⇒ dedup by `message_id`; UNIQUE on message_id IS the mechanism there) · static-analysis warning for `AsynchronousBus` inside `@Transactional` scope · multi-instance relay (`FOR UPDATE SKIP LOCKED`) · CDC/Debezium relay (the industrial upgrade that replaces polling — adopt only at scale that demands it) · partial index `WHERE published_at IS NULL` (relay's need, add when measured).
 
+## Messaging 1.1.0 in the making — slice A, "the relay and what we can see" (2026-11-29)
+
+Found by the brokerage's failure drills (its CHECKPOINT has them): with the broker down, 337
+events waited up to 219 s and nothing showed it; the relay loads every pending row at once;
+the retry and dead-letter log lines could not be tied to a trace. Awais's rule for all of it:
+this is the library's job, not the job of a service that uses the library. Plan of four
+slices: A the relay and observability, B the library owns its tables, C retries and delays,
+D a testing module. Awais writes, Claude gives steps, reviews and writes the tests.
+
+Slice A, branch `messaging-relay-observability`:
+
+- **Batches.** `OutboxRelaySettings` has a `batchSize` (default 500; the one-argument
+  constructor still works). `pollOnce()` takes at most one batch and returns whether the
+  batch was full; `MessagingLifecycle` polls again at once while it was. Memory is bounded
+  and a backlog still drains at full speed. First version had the relay and the lifecycle
+  each holding a batch size, and the configuration passed the application's settings to
+  only one of them: silent mismatch. Returning "there may be more" from the relay removed
+  the second copy. A tick always polls at least once (`do … while`), or a start-up race
+  could skip the first tick.
+- **Backlog metrics.** `OutboxBacklog` (the two queries) and a `MeterBinder` in
+  `MessagingMetricsConfiguration`, imported by `AsyncMessagingConfiguration`. Lessons from
+  the first attempt: a library declares beans with `@Bean`, never `@Service` (nothing scans
+  the library's packages); a `@Bean` method cannot return void (Spring refuses at startup;
+  it compiles); a configuration nobody imports does nothing, silently; a required
+  `MeterRegistry` would stop applications without metrics from starting.
+- **Publish span.** `TracingMessageTransport`, a Decorator like `TracingMessageDispatcher`
+  on the consuming side. Applied in one place the library owns, so no application opts in.
+  An annotation was considered and dropped: annotations fit where the user's code decides
+  case by case (`@Consumer`, later `@DelayedBy`), a decorator fits one place the library
+  owns.
+- **`MessageContext`.** The Context Object the scanner's `contextParameterIndex` was
+  reserved for: consumer id, message id, headers, and `traceId()` read from `traceparent`.
+  The listener builds it once from the AMQP delivery. `MessageLoggingContext` puts three
+  fields into MDC for the whole delivery, failure handling included, and restores the
+  thread afterwards. A static `TraceIds` helper was the first idea; Awais asked for a
+  proper home for the data.
+- **A correction.** After the drill Claude called "two spans per failed attempt" a tracing
+  bug. It is not: the listener retries once immediately before using the retry queue, so
+  the consumer really runs twice per attempt, and the existing test says so ("2 attempts =
+  4 invocations"). Whether that immediate retry should stay or count is a slice C question.
+- Tests use `micrometer-tracing-test` and, in core and rabbitmq, Logback instead of
+  slf4j-simple: the simple backend ignores MDC, so tests could not see the fields.
+
+Tests: core 77 (was 63), rabbitmq 22 (was 21), spring 47 (was 20).
+
+Not yet done: release 1.1.0 (Awais, needs the token), then the consumers upgrade. Moved to
+slice C because they need a new extension point between the modules: counters for parked
+and duplicate messages, and a note on the span about what was decided after a failure.
+
 ## Working style
 
 User types in IDE (Claude applies changes only on explicit ask); why-before-what; deliberate red tests with predicted failure reasons stated BEFORE running; design questions before answers; Claude nags unanswered deliverables; one logical change per commit.
