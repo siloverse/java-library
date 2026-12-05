@@ -24,7 +24,7 @@ repository block and credentials are the same as for messaging.
 | module | depends on | contents |
 |---|---|---|
 | `pagination-core` | nothing | `OffsetRequest` / `OffsetPage`, `Slice`, `KeysetRequest` / `KeysetPage`, `Cursor`, `KeysetKey` / `KeysetKeys`, `SortableFields` / `SortRequest` / `SortContract` / `SortRegistry`, `PaginationPolicy`, `PaginationException` |
-| `pagination-spring` | core, Spring MVC, Spring Data Commons | `PaginationConfiguration`, `PaginationArgumentResolver`, flat response models, `Pageable` adapters, `toSort` + scroll adapters, 400 mapping |
+| `pagination-spring` | core, Spring MVC, Spring Data Commons | `PaginationConfiguration`, `PaginationArgumentResolver`, flat response models, `Pageable` adapters, `SortRequest.toSort` and `KeysetKeys.toSort`, scroll adapters, 400 mapping |
 | `pagination-jdsl` | core, Kotlin JDSL | `SortSpec` per entity, `keysetAfter` (row-value seek), `keysetOrder` / `sortOrder`, rows to `KeysetPage` |
 | `pagination-bom` | — | version alignment for consumers |
 
@@ -95,6 +95,11 @@ fun listings(request: OffsetRequest): OffsetPageResponse<ListingDto> =
         .toOffsetPage(request)
         .map(ListingDto::from)
         .toResponse()
+
+// a request that already carries its sort (from the resolver, or built in code) needs no argument:
+// toPageable() uses request.sort; a Sort passed in wins; no sort at all stays unsorted
+val oldestFirst = OffsetRequest(page = 0, size = 50, sort = SortRequest(listOf(SortOrder("updatedAt"))))
+repository.findStuck(oldestFirst.toPageable())
 
 // one bean per entity: which fields sort, how each travels through the cursor, the tie breaker
 @Component

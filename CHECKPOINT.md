@@ -369,3 +369,21 @@ before a large, busy outbox gets a new index.
 ## Working style
 
 User types in IDE (Claude applies changes only on explicit ask); why-before-what; deliberate red tests with predicted failure reasons stated BEFORE running; design questions before answers; Claude nags unanswered deliverables; one logical change per commit.
+
+## pagination 0.2.1 in the making — `toPageable()` uses the request's sort (2026-12-05)
+
+Found by the first non-web consumer: the brokerage's order sweeper builds
+`OffsetRequest(page = 0, size, sort = SortRequest(updatedAt))` and hands it to a Spring Data query.
+`OffsetRequest.toPageable()` defaulted to `Sort.unsorted()` and never read `request.sort`, so the
+query had no `order by` and Postgres could return any stuck rows instead of the oldest. Nothing
+failed; the sort was silently dropped.
+
+- **`SortRequest.toSort()`** (new, `pagination-spring` `sort/SpringSort.kt`): same fields, order and
+  directions as a Spring `Sort`. `KeysetKeys.toSort()` now shares its direction mapping.
+- **`toPageable(sort = this.sort?.toSort() ?: Sort.unsorted())`**: the request's own sort by default;
+  a `Sort` passed by the caller still wins; a request without a sort stays unsorted. Callers that
+  passed a `Sort` see no change.
+- Tests: `SpringSortTest` 1, `ExtensionsTest` +3 (request sort used, caller's sort wins, no sort =
+  unsorted). Spring module 35 green. README example added.
+
+Release as 0.2.1 (`:pagination:release`), then the brokerage catalog moves to it.
