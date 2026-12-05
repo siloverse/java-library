@@ -7,6 +7,7 @@ import io.github.siloverse.pagination.core.offset.Slice
 import io.github.siloverse.pagination.spring.response.KeysetPageResponse
 import io.github.siloverse.pagination.spring.response.OffsetPageResponse
 import io.github.siloverse.pagination.spring.response.SliceResponse
+import io.github.siloverse.pagination.spring.sort.toSort
 
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.PageRequest
@@ -33,8 +34,11 @@ fun <T> Slice<T>.toResponse(): SliceResponse<T> =
 fun <T> KeysetPage<T>.toResponse(): KeysetPageResponse<T> =
     KeysetPageResponse(items, request.size, nextCursor?.value, hasNext)
 
-/** Hands a validated request to a Spring Data repository. Sort is the caller's choice. */
-fun OffsetRequest.toPageable(sort: Sort = Sort.unsorted()): Pageable =
+/**
+ * Hands a validated request to a Spring Data repository. The request's own sort is used unless the
+ * caller passes another; a request without a sort stays unsorted.
+ */
+fun OffsetRequest.toPageable(sort: Sort = this.sort?.toSort() ?: Sort.unsorted()): Pageable =
     PageRequest.of(page, size, sort)
 
 /** Wraps a counted Spring Data page. */
